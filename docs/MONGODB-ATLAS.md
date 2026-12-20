@@ -26,6 +26,12 @@ Keep the full URI private. Do not commit it to source control or paste it into p
 
 The server creates the Mongoose collections and indexes at startup. There is no SQL migration to run. The server requires a MongoDB replica set because it uses transactions for subscription listing limits and admin reviews; Atlas clusters provide this.
 
+## Bootstrap an admin account
+
+Before the first local startup, uncomment `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env.example` after copying it to `.env`, then set your own values. Both variables are required together. The password must be at least 12 characters and no more than 72 UTF-8 bytes.
+
+On startup, the API creates an admin if that email is unused. If the email already belongs to an admin, it synchronizes that admin's password to the configured value. It refuses to promote an existing customer or owner account and does not reactivate a suspended admin. Remove both variables from `.env` after the account has been created or its password synchronized. Never commit `.env` or use a password shared in chat.
+
 ## Deploy the API to Render
 
 In the Render Web Service's environment settings, add:
@@ -37,6 +43,8 @@ In the Render Web Service's environment settings, add:
 - `CORS_ORIGINS`: comma-separated exact origins for your deployed Ionic web app and mobile webview (for example, `https://app.example.com,capacitor://localhost,ionic://localhost`)
 
 Configure Atlas Network Access so the Render service can reach the cluster, following Atlas and Render's current networking guidance. Prefer restricting access to known service egress IPs when your Render plan provides them; do not make the database publicly accessible to every IP as a shortcut.
+
+For the first deployment only, you can also set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in Render's environment settings. After the service starts successfully and creates/synchronizes the account, remove both variables and redeploy. Store them only in Render's secret environment settings, never in source control.
 
 ## Add a subscription plan
 

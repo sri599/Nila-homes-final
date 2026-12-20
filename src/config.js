@@ -3,6 +3,19 @@ const { z } = require("zod");
 
 dotenv.config();
 
+const optionalAdminEmail = z.preprocess(
+  (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
+  z.string().trim().email().max(254).transform((value) => value.toLowerCase()).optional(),
+);
+
+const optionalAdminPassword = z.preprocess(
+  (value) => typeof value === "string" && value.length === 0 ? undefined : value,
+  z.string().min(12).refine(
+    (value) => Buffer.byteLength(value, "utf8") <= 72,
+    "Admin password must not exceed 72 UTF-8 bytes",
+  ).optional(),
+);
+
 const configSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
@@ -10,6 +23,16 @@ const configSchema = z.object({
   JWT_SECRET: z.string().min(32),
   JWT_EXPIRES_IN: z.string().default("1h"),
   CORS_ORIGINS: z.string().default(""),
+  ADMIN_EMAIL: optionalAdminEmail,
+  ADMIN_PASSWORD: optionalAdminPassword,
+}).superRefine((config, context) => {
+  if (Boolean(config.ADMIN_EMAIL) !== Boolean(config.ADMIN_PASSWORD)) {
+    context.addIssue({
+      code: "custom",
+      path: ["ADMIN_EMAIL"],
+      message: "Set both ADMIN_EMAIL and ADMIN_PASSWORD to bootstrap an admin account",
+    });
+  }
 });
 
 const parsed = configSchema.safeParse(process.env);
@@ -31,4 +54,6 @@ module.exports = {
   jwtSecret: parsed.data.JWT_SECRET,
   jwtExpiresIn: parsed.data.JWT_EXPIRES_IN,
   corsOrigins,
+  adminEmail: parsed.data.ADMIN_EMAIL,
+  adminPassword: parsed.data.ADMIN_PASSWORD,
 };

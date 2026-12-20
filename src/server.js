@@ -1,9 +1,11 @@
 const app = require("./app");
+const bootstrapAdmin = require("./bootstrap-admin");
 const { connectDatabase, disconnectDatabase } = require("./db");
 const { port } = require("./config");
 
 async function start() {
   await connectDatabase();
+  await bootstrapAdmin();
   const server = app.listen(port, () => {
     console.log(`Nila Homes API listening on port ${port}`);
   });

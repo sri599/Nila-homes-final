@@ -14,7 +14,7 @@ A Node.js/Express API with MongoDB Atlas for a real-estate marketplace.
 3. Run `npm install`, then `npm run dev`. Mongoose creates collections and indexes when the server starts.
 4. Add subscription plan documents to the `plans` collection; the API does not invent plan prices or subscription durations.
 
-The first admin account must be provisioned by a trusted operator with a bcrypt-hashed password and role `admin`. Public registration only permits `customer` and `owner`. The API uses MongoDB transactions for listing entitlement updates and moderation, so use an Atlas cluster or a MongoDB replica set.
+To bootstrap an admin, set both `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` before starting the API. Startup creates that admin or synchronizes the password of an existing admin with the same email. It refuses to promote a customer/owner account. Remove both variables after bootstrap; public registration only permits `customer` and `owner`. The API uses MongoDB transactions for listing entitlement updates and moderation, so use an Atlas cluster or a MongoDB replica set.
 
 The previous PostgreSQL SQL migration has been removed. This change does not migrate any data from an existing PostgreSQL database.
 
