@@ -13,7 +13,8 @@ For local development, the API base URL is `http://localhost:3000`. Deployments 
 - Resource IDs are MongoDB ObjectId strings (24 hexadecimal characters).
 - `priceMinor` is returned as a JSON number and must remain within JavaScript's safe integer range.
 - `priceMinor` is in the smallest currency unit; for INR this means paise.
-- The server currently has no CORS configuration. Ionic web builds need a same-origin deployment or an explicitly configured allowed-origin policy before browser requests can reach it.
+- CORS allows configured origins from `CORS_ORIGINS`. In non-production environments, localhost HTTP/HTTPS origins are also allowed for local testing. Capacitor and Ionic origins should be listed explicitly.
+- Requests using bearer tokens do not require cookie credentials. The API does not enable cross-origin cookies.
 
 ## Authentication
 

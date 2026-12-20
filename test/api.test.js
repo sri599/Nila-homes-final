@@ -5,6 +5,7 @@ const { once } = require("node:events");
 process.env.MONGODB_URI ||= "mongodb://127.0.0.1:27017/nila_homes_test";
 process.env.JWT_SECRET ||= "test-secret-that-is-at-least-thirty-two-characters";
 process.env.NODE_ENV = "test";
+process.env.CORS_ORIGINS ||= "capacitor://localhost,ionic://localhost";
 
 const app = require("../src/app");
 
@@ -44,4 +45,31 @@ test("registration rejects invalid input before database access", async () => {
     body: JSON.stringify({ email: "not-an-email", password: "short" }),
   });
   assert.equal(response.status, 400);
+});
+
+test("CORS allows local Ionic web and mobile origins, including preflight headers", async () => {
+  const response = await fetch(`${baseUrl}/api/auth/register`, {
+    method: "OPTIONS",
+    headers: {
+      origin: "http://localhost:8100",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "authorization,content-type",
+    },
+  });
+
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get("access-control-allow-origin"), "http://localhost:8100");
+  assert.match(response.headers.get("access-control-allow-headers"), /authorization/i);
+
+  const mobileResponse = await fetch(`${baseUrl}/health`, {
+    headers: { origin: "capacitor://localhost" },
+  });
+  assert.equal(mobileResponse.headers.get("access-control-allow-origin"), "capacitor://localhost");
+});
+
+test("CORS does not allow unknown website origins", async () => {
+  const response = await fetch(`${baseUrl}/health`, {
+    headers: { origin: "https://untrusted.example" },
+  });
+  assert.equal(response.headers.get("access-control-allow-origin"), null);
 });

@@ -34,6 +34,7 @@ In the Render Web Service's environment settings, add:
 - `JWT_SECRET`: a separate, strong production secret
 - `JWT_EXPIRES_IN`: `1h`
 - `NODE_ENV`: `production`
+- `CORS_ORIGINS`: comma-separated exact origins for your deployed Ionic web app and mobile webview (for example, `https://app.example.com,capacitor://localhost,ionic://localhost`)
 
 Configure Atlas Network Access so the Render service can reach the cluster, following Atlas and Render's current networking guidance. Prefer restricting access to known service egress IPs when your Render plan provides them; do not make the database publicly accessible to every IP as a shortcut.
 

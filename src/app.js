@@ -1,16 +1,43 @@
 const express = require("express");
 const helmet = require("helmet");
+const cors = require("cors");
 const { rateLimit } = require("express-rate-limit");
-const { environment } = require("./config");
+const { corsOrigins, environment } = require("./config");
 const authRoutes = require("./routes/auth");
 const propertyRoutes = require("./routes/properties");
 const subscriptionRoutes = require("./routes/subscriptions");
 const adminRoutes = require("./routes/admin");
 
 const app = express();
+const configuredCorsOrigins = new Set(corsOrigins);
+
+function isLocalDevelopmentOrigin(origin) {
+  try {
+    const url = new URL(origin);
+    return ["http:", "https:"].includes(url.protocol)
+      && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 app.disable("x-powered-by");
 app.use(helmet());
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) {
+      return callback(null, false);
+    }
+
+    const isAllowed = configuredCorsOrigins.has(origin)
+      || (environment !== "production" && isLocalDevelopmentOrigin(origin));
+    return callback(null, isAllowed);
+  },
+  methods: ["GET", "POST", "PATCH", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  maxAge: 86400,
+  optionsSuccessStatus: 204,
+}));
 app.use(express.json({ limit: "32kb" }));
 app.use(rateLimit({
   windowMs: 15 * 60 * 1000,

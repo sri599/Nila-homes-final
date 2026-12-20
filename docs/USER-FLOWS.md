@@ -61,4 +61,4 @@ Admin access should be isolated from normal navigation and gated by role checks 
 - Preserve unsent form input during transient network failures.
 - Treat `400` as field/request validation, `401` as unauthenticated/expired session, `403` as permission/subscription denial, `404` as unavailable resource, and `5xx` as a retryable service problem.
 - Provide offline and empty states; do not render API errors as successful empty data.
-- For Ionic web/browser builds, coordinate CORS configuration with the backend before testing cross-origin calls.
+- Local development allows localhost web origins; list Capacitor/Ionic origins and any LAN-hosted frontend origin in `CORS_ORIGINS`.
