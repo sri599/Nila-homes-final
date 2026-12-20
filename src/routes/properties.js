@@ -1,0 +1,229 @@
+const { Router } = require("express");
+const mongoose = require("mongoose");
+const { z } = require("zod");
+const { Property, Subscription, Plan, User } = require("../models");
+const { authenticate, requireRole } = require("../middleware/auth");
+
+const router = Router();
+
+const propertySchema = z.object({
+  title: z.string().trim().min(5).max(120),
+  description: z.string().trim().min(20).max(5000),
+  listingType: z.enum(["sale", "rent"]),
+  propertyType: z.enum(["apartment", "house", "land", "commercial", "other"]),
+  priceMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  areaSqft: z.number().int().positive(),
+  bedrooms: z.number().int().min(0).max(30).nullable().optional(),
+  city: z.string().trim().min(1).max(100),
+});
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+function serializeProperty(property, includeStatus = false) {
+  const result = {
+    id: property._id.toString(),
+    title: property.title,
+    description: property.description,
+    listingType: property.listingType,
+    propertyType: property.propertyType,
+    priceMinor: property.priceMinor,
+    areaSqft: property.areaSqft,
+    bedrooms: property.bedrooms,
+    city: property.city,
+    createdAt: property.createdAt,
+  };
+
+  if (includeStatus) {
+    result.status = property.status;
+    result.updatedAt = property.updatedAt;
+  }
+  return result;
+}
+
+async function getActiveEntitlement(userId, session) {
+  const subscriptions = await Subscription.find({
+    userId,
+    status: "active",
+    startsAt: { $lte: new Date() },
+    endsAt: { $gt: new Date() },
+  }).sort({ endsAt: -1 }).session(session);
+
+  for (const subscription of subscriptions) {
+    const plan = await Plan.findOne({ _id: subscription.planId, active: true })
+      .select("maxActiveListings")
+      .session(session);
+
+    if (plan) {
+      return { maxActiveListings: plan.maxActiveListings };
+    }
+  }
+
+  return null;
+}
+
+async function reserveListingSlot(userId, maxActiveListings, session) {
+  const result = await User.updateOne(
+    { _id: userId, activeListingCount: { $lt: maxActiveListings } },
+    { $inc: { activeListingCount: 1 } },
+    { session },
+  );
+  if (result.modifiedCount !== 1) {
+    throw httpError(403, "Your subscription listing limit has been reached");
+  }
+}
+
+router.get("/", async (req, res, next) => {
+  const querySchema = z.object({
+    city: z.string().trim().min(1).max(100).optional(),
+    listingType: z.enum(["sale", "rent"]).optional(),
+    propertyType: z.enum(["apartment", "house", "land", "commercial", "other"]).optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    offset: z.coerce.number().int().min(0).default(0),
+  });
+  const parsed = querySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid search filters", details: parsed.error.issues });
+  }
+
+  try {
+    const { city, listingType, propertyType, limit, offset } = parsed.data;
+    const filter = { status: "published" };
+
+    if (city) {
+      const escapedCity = city.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filter.city = new RegExp(escapedCity, "i");
+    }
+    if (listingType) filter.listingType = listingType;
+    if (propertyType) filter.propertyType = propertyType;
+
+    const properties = await Property.find(filter)
+      .select("title description listingType propertyType priceMinor areaSqft bedrooms city createdAt")
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(offset)
+      .limit(limit)
+      .lean();
+
+    return res.json({
+      properties: properties.map((property) => serializeProperty(property)),
+      limit,
+      offset,
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/mine", authenticate, requireRole("owner"), async (req, res, next) => {
+  try {
+    const properties = await Property.find({ ownerId: req.user.id })
+      .sort({ createdAt: -1 })
+      .lean();
+    return res.json({
+      properties: properties.map((property) => serializeProperty(property, true)),
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/", authenticate, requireRole("owner"), async (req, res, next) => {
+  const parsed = propertySchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid property details", details: parsed.error.issues });
+  }
+
+  let session;
+  let createdProperty;
+  try {
+    session = await mongoose.startSession();
+    await session.withTransaction(async () => {
+      const entitlement = await getActiveEntitlement(req.user.id, session);
+      if (!entitlement) {
+        throw httpError(403, "An active owner subscription is required to post a property");
+      }
+
+      await reserveListingSlot(req.user.id, entitlement.maxActiveListings, session);
+      [createdProperty] = await Property.create([{
+        ...parsed.data,
+        ownerId: req.user.id,
+        status: "pending_review",
+      }], { session });
+    });
+
+    return res.status(201).json({
+      property: {
+        id: createdProperty.id,
+        title: createdProperty.title,
+        status: createdProperty.status,
+        createdAt: createdProperty.createdAt,
+      },
+    });
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    return next(error);
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
+  }
+});
+
+router.patch("/:id", authenticate, requireRole("owner"), async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: "Invalid property id" });
+  }
+  const parsed = propertySchema.partial().safeParse(req.body);
+  if (!parsed.success || Object.keys(parsed.data || {}).length === 0) {
+    return res.status(400).json({ error: "Provide valid property fields to update" });
+  }
+
+  let session;
+  let updatedProperty;
+  try {
+    session = await mongoose.startSession();
+    await session.withTransaction(async () => {
+      const property = await Property.findOne({
+        _id: req.params.id,
+        ownerId: req.user.id,
+        status: { $in: ["draft", "rejected", "paused"] },
+      }).session(session);
+
+      if (!property) {
+        throw httpError(404, "Editable property not found");
+      }
+
+      const entitlement = await getActiveEntitlement(req.user.id, session);
+      if (!entitlement) {
+        throw httpError(403, "An active owner subscription is required to resubmit a property");
+      }
+
+      await reserveListingSlot(req.user.id, entitlement.maxActiveListings, session);
+      Object.assign(property, parsed.data, { status: "pending_review" });
+      updatedProperty = await property.save({ session });
+    });
+
+    return res.json({
+      property: {
+        id: updatedProperty.id,
+        title: updatedProperty.title,
+        status: updatedProperty.status,
+        updatedAt: updatedProperty.updatedAt,
+      },
+    });
+  } catch (error) {
+    if (error.status) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    return next(error);
+  } finally {
+    if (session) {
+      await session.endSession();
+    }
+  }
+});
+
+module.exports = router;

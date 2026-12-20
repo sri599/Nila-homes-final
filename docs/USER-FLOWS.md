@@ -1,0 +1,64 @@
+# Frontend User Flows
+
+This describes current backend-supported flows and calls out where product behavior still needs backend work. In the Ionic app, customer and owner experiences can share authentication; admin should be a separate, restricted interface.
+
+## 1. Browse as a visitor or customer
+
+1. Open the home/search page without signing in.
+2. Search with optional city, sale/rent, and property-type filters.
+3. Load results from `GET /api/properties` using `limit` and `offset`.
+4. Show property cards with price, city, area, type, and bedrooms.
+5. Show a clear empty state if no published properties match.
+
+Current limitation: there is no detail endpoint, saved-property API, or enquiry/contact API. A detail view can only use data already returned in the search result and cannot reliably reload by ID.
+
+## 2. Register and sign in
+
+1. Ask the user to choose customer or property-owner registration.
+2. Validate email and password in the app for immediate feedback; the server remains authoritative.
+3. Call `POST /api/auth/register` or `POST /api/auth/login`.
+4. Store `accessToken` using a secure storage mechanism appropriate to the target (native Ionic app vs. browser).
+5. Keep the returned user ID, email, and role in in-memory app state.
+6. Route customers to browsing; route owners to their owner dashboard.
+
+If the API returns `409` during registration, explain that the email is already in use. For `401` at login, show a generic invalid-credentials message. The backend does not currently provide email/phone verification, password reset, refresh tokens, or server-side logout.
+
+## 3. Owner posts a listing
+
+1. Owner opens “My properties”; load `GET /api/properties/mine`.
+2. Owner selects “Post a property” and completes the listing form.
+3. Optionally load available plans with `GET /api/subscriptions/plans` and current subscription history with `GET /api/subscriptions/mine`.
+4. Submit the listing to `POST /api/properties`.
+5. On `201`, show “Submitted for review” and the `pending_review` status.
+6. On `403`, explain that an active subscription or additional listing capacity is required.
+7. Refresh “My properties” to display review status.
+
+Important: there is no subscription checkout or payment API yet. Do not display a working “Pay” flow or claim an in-app purchase has activated a plan. At this stage, an operator must provision a subscription after independently verifying payment.
+
+## 4. Owner edits a listing
+
+1. Allow editing only for the owner's `draft`, `rejected`, or `paused` properties.
+2. Submit changed fields to `PATCH /api/properties/:id`.
+3. On success, show the listing as `pending_review` again.
+4. If the subscription has expired or the plan limit has been reached, show the server's `403` message and keep the form values available for retry.
+
+There is currently no endpoint to pause a published listing, delete a listing, or create a draft. Those controls should not be presented as working actions yet.
+
+## 5. Super-admin reviews listings
+
+1. Admin signs in using an operator-provisioned admin account.
+2. Admin app calls `GET /api/admin/properties/pending`.
+3. Admin reviews the listing and chooses publish or reject, optionally adding a note.
+4. Admin app submits `POST /api/admin/properties/:id/review`.
+5. Refresh the queue and show the resulting status.
+
+Admin access should be isolated from normal navigation and gated by role checks in the UI, but the backend remains the security boundary. Do not create admin accounts through the public registration screen.
+
+## Shared request and error handling
+
+- Use a shared API service and auth interceptor; do not put bearer-token logic in individual pages.
+- Show loading indicators for network operations and disable duplicate submissions while a request is pending.
+- Preserve unsent form input during transient network failures.
+- Treat `400` as field/request validation, `401` as unauthenticated/expired session, `403` as permission/subscription denial, `404` as unavailable resource, and `5xx` as a retryable service problem.
+- Provide offline and empty states; do not render API errors as successful empty data.
+- For Ionic web/browser builds, coordinate CORS configuration with the backend before testing cross-origin calls.
