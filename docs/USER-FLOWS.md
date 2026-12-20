@@ -10,7 +10,7 @@ This describes current backend-supported flows and calls out where product behav
 4. Show property cards with price, city, area, type, and bedrooms.
 5. Show a clear empty state if no published properties match.
 
-Current limitation: there is no detail endpoint, saved-property API, or enquiry/contact API. A detail view can only use data already returned in the search result and cannot reliably reload by ID.
+Open a property's detail page with `GET /api/properties/:id`; successful detail requests are counted as views. Customers can send an enquiry with `POST /api/properties/:id/inquiries`. Saved properties and an owner enquiry inbox are not available yet.
 
 ## 2. Register and sign in
 
@@ -53,6 +53,14 @@ There is currently no endpoint to pause a published listing, delete a listing, o
 5. Refresh the queue and show the resulting status.
 
 Admin access should be isolated from normal navigation and gated by role checks in the UI, but the backend remains the security boundary. Do not create admin accounts through the public registration screen.
+
+## 6. Super-admin manages plans and views analytics
+
+1. Use `GET /api/admin/plans` to show all plans, including inactive ones.
+2. Create and edit plans through the admin plan endpoints; deactivate a plan to stop offering it.
+3. Hard-delete is allowed only if no subscription references the plan. Show the API's `409` response and direct the admin to deactivate it instead.
+4. Load `GET /api/admin/analytics?period=30d` and present its users, listings, subscriptions, enquiries, activity, and revenue sections as dashboard tabs.
+5. Provide 7/30/90-day trend filters. Revenue is explicitly unavailable until a payment provider and verified payment recording are implemented.
 
 ## Shared request and error handling
 

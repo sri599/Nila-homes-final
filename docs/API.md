@@ -112,7 +112,29 @@ Success `200`:
 }
 ```
 
-Only `published` properties are returned. There is currently no property-detail-by-ID endpoint, saved-properties endpoint, or enquiry endpoint.
+Only `published` properties are returned. Each search request is counted in daily aggregate analytics.
+
+### Get a property
+
+`GET /api/properties/:id`
+
+Returns `{ "property": { ... } }` for a published property, or `404` if it is not public. Each successful request increments that property's daily view count. These are request counts, not unique visitors.
+
+### Send an enquiry
+
+`POST /api/properties/:id/inquiries`
+
+Requires a customer bearer token.
+
+```json
+{
+  "message": "Is this property available for a visit?"
+}
+```
+
+Success `201`: `{ "inquiry": { "id": "507f1f77bcf86cd799439011", "propertyId": "507f1f77bcf86cd799439012", "createdAt": "..." } }`.
+
+The enquiry is stored for reporting. Customer/owner enquiry inbox endpoints are not implemented yet.
 
 ## Owner properties
 
@@ -222,6 +244,104 @@ Request:
 Success `200`: `{ "propertyId": "507f1f77bcf86cd799439011", "status": "published" }` or `rejected`. Each successful decision is recorded in the admin audit log.
 
 Errors: `400` invalid request; `401` missing/invalid token; `403` not an admin; `404` property is not pending or does not exist.
+
+## Super-admin plan management
+
+All routes below require an admin bearer token.
+
+### List all plans
+
+`GET /api/admin/plans`
+
+Returns active and inactive plans.
+
+### Create a plan
+
+`POST /api/admin/plans`
+
+```json
+{
+  "name": "Starter",
+  "priceMinor": 49900,
+  "currency": "INR",
+  "durationDays": 30,
+  "maxActiveListings": 3,
+  "active": true
+}
+```
+
+`currency` defaults to `INR`; `active` defaults to `true`. `priceMinor` is a non-negative safe integer.
+
+### Update a plan
+
+`PATCH /api/admin/plans/:id`
+
+Send a non-empty subset of the create fields. Set `active` to `false` to retire a plan while preserving its subscription history.
+
+### Delete an unused plan
+
+`DELETE /api/admin/plans/:id`
+
+Hard deletion succeeds only if no subscription references the plan. Referenced plans return `409`; deactivate them with `PATCH` instead. Create, update, and delete actions are written to the admin audit log.
+
+## Super-admin analytics
+
+`GET /api/admin/analytics?period=30d`
+
+Requires an admin bearer token. `period` can be `7d`, `30d` (default), or `90d`. This single response contains sections suitable for separate dashboard tabs:
+
+- `users`: all-time total and account-status counts, plus sign-ups by UTC day for the selected period.
+- `listings`: all-time total and status/listing-type/property-type breakdowns, top 20 cities, plus new listings by day.
+- `subscriptions`: all-time total/status/plan breakdowns, plus new subscriptions by day.
+- `enquiries`: all-time total and new enquiries by day.
+- `activity`: search request counts, property-view request counts, daily activity, and the 10 most-viewed properties for the selected period.
+- `revenue`: reports `available: false` until payment processing and verified payment records are implemented.
+
+Totals and category breakdowns are all-time; the `*ByDay` charts and activity counts use the selected period. Search and view counts are request counts, not unique users, and may include repeated visits or automated traffic. Revenue is intentionally not estimated from plan prices or subscription counts.
+
+Response shape:
+
+```json
+{
+  "period": "30d",
+  "generatedAt": "2026-12-20T12:00:00.000Z",
+  "users": {
+    "total": 25,
+    "byStatus": [{ "key": "active", "count": 24 }],
+    "signupsByDay": [{ "date": "2026-12-20", "count": 2 }]
+  },
+  "listings": {
+    "total": 12,
+    "byStatus": [{ "key": "published", "count": 8 }],
+    "byListingType": [{ "key": "sale", "count": 7 }],
+    "byPropertyType": [{ "key": "apartment", "count": 6 }],
+    "byCity": [{ "key": "Pune", "count": 5 }],
+    "newByDay": [{ "date": "2026-12-20", "count": 1 }]
+  },
+  "subscriptions": {
+    "total": 4,
+    "byStatus": [{ "key": "active", "count": 2 }],
+    "byPlan": [{ "planId": "507f1f77bcf86cd799439012", "planName": "Starter", "count": 3 }],
+    "newByDay": [{ "date": "2026-12-20", "count": 1 }]
+  },
+  "enquiries": {
+    "total": 3,
+    "newByDay": [{ "date": "2026-12-20", "count": 1 }]
+  },
+  "activity": {
+    "searches": { "periodTotal": 20, "byDay": [{ "date": "2026-12-20", "count": 4 }] },
+    "propertyViews": {
+      "periodTotal": 35,
+      "byDay": [{ "date": "2026-12-20", "count": 7 }],
+      "topProperties": [{ "propertyId": "507f1f77bcf86cd799439011", "title": "Example home", "city": "Pune", "views": 10 }]
+    }
+  },
+  "revenue": {
+    "available": false,
+    "reason": "Payment processing and verified payment records are not implemented."
+  }
+}
+```
 
 ## Ionic client handling
 

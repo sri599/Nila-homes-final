@@ -1,8 +1,9 @@
 const { Router } = require("express");
 const mongoose = require("mongoose");
 const { z } = require("zod");
-const { Property, Subscription, Plan, User } = require("../models");
+const { Inquiry, Property, Subscription, Plan, User } = require("../models");
 const { authenticate, requireRole } = require("../middleware/auth");
+const { recordDailyMetric } = require("../services/analytics");
 
 const router = Router();
 
@@ -105,6 +106,7 @@ router.get("/", async (req, res, next) => {
       .limit(limit)
       .lean();
 
+    await recordDailyMetric("property_search");
     return res.json({
       properties: properties.map((property) => serializeProperty(property)),
       limit,
@@ -122,6 +124,61 @@ router.get("/mine", authenticate, requireRole("owner"), async (req, res, next) =
       .lean();
     return res.json({
       properties: properties.map((property) => serializeProperty(property, true)),
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/:id", async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: "Invalid property id" });
+  }
+
+  try {
+    const property = await Property.findOne({
+      _id: req.params.id,
+      status: "published",
+    }).lean();
+
+    if (!property) {
+      return res.status(404).json({ error: "Published property not found" });
+    }
+
+    await recordDailyMetric("property_view", property._id.toString());
+    return res.json({ property: serializeProperty(property) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/:id/inquiries", authenticate, requireRole("customer"), async (req, res, next) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.id)) {
+    return res.status(400).json({ error: "Invalid property id" });
+  }
+  const parsed = z.object({
+    message: z.string().trim().min(1).max(2000),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid inquiry message", details: parsed.error.issues });
+  }
+
+  try {
+    const propertyExists = await Property.exists({
+      _id: req.params.id,
+      status: "published",
+    });
+    if (!propertyExists) {
+      return res.status(404).json({ error: "Published property not found" });
+    }
+
+    const inquiry = await Inquiry.create({
+      propertyId: req.params.id,
+      customerId: req.user.id,
+      message: parsed.data.message,
+    });
+    return res.status(201).json({
+      inquiry: { id: inquiry.id, propertyId: inquiry.propertyId, createdAt: inquiry.createdAt },
     });
   } catch (error) {
     return next(error);

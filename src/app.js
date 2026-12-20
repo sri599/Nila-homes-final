@@ -33,7 +33,7 @@ app.use(cors({
       || (environment !== "production" && isLocalDevelopmentOrigin(origin));
     return callback(null, isAllowed);
   },
-  methods: ["GET", "POST", "PATCH", "OPTIONS"],
+  methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
   maxAge: 86400,
   optionsSuccessStatus: 204,

@@ -10,6 +10,7 @@ const userSchema = new Schema({
   status: { type: String, enum: ["active", "suspended"], default: "active", required: true },
   activeListingCount: { type: Number, min: 0, default: 0, required: true },
 }, { timestamps: true, versionKey: false });
+userSchema.index({ createdAt: 1 });
 
 const planSchema = new Schema({
   name: { type: String, required: true, trim: true },
@@ -43,6 +44,7 @@ subscriptionSchema.index(
   },
 );
 subscriptionSchema.index({ userId: 1, status: 1, endsAt: 1 });
+subscriptionSchema.index({ createdAt: 1 });
 
 const propertySchema = new Schema({
   ownerId: { type: objectId, ref: "User", required: true },
@@ -69,6 +71,7 @@ const propertySchema = new Schema({
 
 propertySchema.index({ status: 1, city: 1, listingType: 1, propertyType: 1, createdAt: -1 });
 propertySchema.index({ ownerId: 1, status: 1, createdAt: -1 });
+propertySchema.index({ createdAt: 1 });
 
 const inquirySchema = new Schema({
   propertyId: { type: objectId, ref: "Property", required: true },
@@ -77,6 +80,7 @@ const inquirySchema = new Schema({
 }, { timestamps: { createdAt: true, updatedAt: false }, versionKey: false });
 
 inquirySchema.index({ propertyId: 1, createdAt: -1 });
+inquirySchema.index({ createdAt: 1 });
 
 const adminAuditLogSchema = new Schema({
   adminId: { type: objectId, ref: "User", required: true },
@@ -86,11 +90,33 @@ const adminAuditLogSchema = new Schema({
   details: { type: Schema.Types.Mixed, default: () => ({}) },
 }, { timestamps: { createdAt: true, updatedAt: false }, versionKey: false });
 
+const analyticsDailyMetricSchema = new Schema({
+  dateKey: { type: String, required: true },
+  eventType: { type: String, enum: ["property_search", "property_view"], required: true },
+  dimensionId: { type: String, default: "all", required: true },
+  count: { type: Number, min: 1, default: 1, required: true },
+}, { versionKey: false });
+
+analyticsDailyMetricSchema.index(
+  { dateKey: 1, eventType: 1, dimensionId: 1 },
+  { unique: true },
+);
+
 const User = mongoose.models.User || mongoose.model("User", userSchema);
 const Plan = mongoose.models.Plan || mongoose.model("Plan", planSchema);
 const Subscription = mongoose.models.Subscription || mongoose.model("Subscription", subscriptionSchema);
 const Property = mongoose.models.Property || mongoose.model("Property", propertySchema);
 const Inquiry = mongoose.models.Inquiry || mongoose.model("Inquiry", inquirySchema);
 const AdminAuditLog = mongoose.models.AdminAuditLog || mongoose.model("AdminAuditLog", adminAuditLogSchema);
+const AnalyticsDailyMetric = mongoose.models.AnalyticsDailyMetric
+  || mongoose.model("AnalyticsDailyMetric", analyticsDailyMetricSchema);
 
-module.exports = { User, Plan, Subscription, Property, Inquiry, AdminAuditLog };
+module.exports = {
+  User,
+  Plan,
+  Subscription,
+  Property,
+  Inquiry,
+  AdminAuditLog,
+  AnalyticsDailyMetric,
+};

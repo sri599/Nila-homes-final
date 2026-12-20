@@ -25,6 +25,9 @@ The current backend supports a small marketplace MVP. This document distinguishe
 - Separate admin navigation and role-gated screens.
 - Pending property review queue.
 - Listing review details and publish/reject actions.
+- Create, edit, activate/deactivate, and delete unused subscription plans.
+- Analytics dashboard tabs for users, listings, subscriptions, enquiries, and activity, with 7/30/90-day trend selection.
+- Revenue tab should clearly show that verified payment reporting is unavailable until a payment provider is integrated.
 - Confirmation before moderation decisions and visible success/failure feedback.
 
 ## Current API-backed capabilities
@@ -39,6 +42,10 @@ The current backend supports a small marketplace MVP. This document distinguishe
 | Subscription plan/history display | Implemented |
 | Admin pending-listing queue and review | Implemented |
 | Admin review audit record | Implemented |
+| Admin subscription plan CRUD with reference-safe delete | Implemented |
+| Admin platform analytics with period trends | Implemented; payment revenue unavailable |
+| Public property detail and request-based view/search counts | Implemented |
+| Customer enquiry submission and enquiry reporting | Implemented |
 
 ## Not yet available from the backend
 
@@ -46,15 +53,12 @@ Do not treat these as completed in the frontend until their API and behavior are
 
 - Payment checkout, payment verification webhook, renewals, cancellations, invoices, or refunds.
 - Email/phone verification, forgot/reset password, refresh tokens, or server-side logout.
-- Property detail-by-ID endpoint.
 - Property photos, upload/management, or image moderation.
-- Customer enquiries/contact owner, owner inbox, and enquiry status.
+- Owner enquiry inbox and enquiry status management.
 - Saved/favorite properties.
 - Owner pause/delete/draft creation endpoints.
-- Admin user/subscription management, reports, analytics, and full audit-log browsing.
+- Admin user/subscription management and full audit-log browsing.
 - Push notifications or email/SMS notifications.
-
-The backend has an inquiry model, but there are no inquiry API routes yet.
 
 ## Frontend implementation guidance
 
@@ -64,6 +68,7 @@ The backend has an inquiry model, but there are no inquiry API routes yet.
 - Store access tokens securely for native devices; avoid storing long-lived credentials in browser local storage.
 - Display money consistently in the plan/property currency. API monetary values are safe integers in the smallest currency unit.
 - Use server listing status as the source of truth; don't optimistically show a listing as published after submission.
+- Treat analytics activity totals as request counts, not unique people. Show revenue as unavailable until payment integration is complete.
 - For the web build, ensure backend CORS permits only the deployed frontend origins, or use same-origin hosting.
 - Design the property and category UI so property attributes can evolve, but keep the current API enums (`sale`/`rent`; `apartment`/`house`/`land`/`commercial`/`other`) as the supported values.
 
@@ -73,4 +78,4 @@ The backend has an inquiry model, but there are no inquiry API routes yet.
 2. Owner dashboard and listing create/edit/status.
 3. Admin moderation screens.
 4. Add subscription checkout only after the payment provider, plan rules, and expiry behavior are decided.
-5. Add listing detail, image upload, enquiries, and favorites through coordinated API changes.
+5. Add image upload, owner enquiry inbox, and favorites through coordinated API changes.

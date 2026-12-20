@@ -38,6 +38,15 @@ test("unknown routes return a JSON 404", async () => {
   assert.deepEqual(await response.json(), { error: "Route not found" });
 });
 
+test("admin plan and analytics routes require authentication", async () => {
+  const [plansResponse, analyticsResponse] = await Promise.all([
+    fetch(`${baseUrl}/api/admin/plans`),
+    fetch(`${baseUrl}/api/admin/analytics`),
+  ]);
+  assert.equal(plansResponse.status, 401);
+  assert.equal(analyticsResponse.status, 401);
+});
+
 test("registration rejects invalid input before database access", async () => {
   const response = await fetch(`${baseUrl}/api/auth/register`, {
     method: "POST",
@@ -45,6 +54,19 @@ test("registration rejects invalid input before database access", async () => {
     body: JSON.stringify({ email: "not-an-email", password: "short" }),
   });
   assert.equal(response.status, 400);
+});
+
+test("property detail validates ids and the enquiry route requires authentication", async () => {
+  const [detailResponse, inquiryResponse] = await Promise.all([
+    fetch(`${baseUrl}/api/properties/not-an-object-id`),
+    fetch(`${baseUrl}/api/properties/not-an-object-id/inquiries`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "I would like to visit." }),
+    }),
+  ]);
+  assert.equal(detailResponse.status, 400);
+  assert.equal(inquiryResponse.status, 401);
 });
 
 test("CORS allows local Ionic web and mobile origins, including preflight headers", async () => {

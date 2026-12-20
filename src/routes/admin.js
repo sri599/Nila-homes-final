@@ -1,11 +1,330 @@
 const { Router } = require("express");
 const mongoose = require("mongoose");
 const { z } = require("zod");
-const { AdminAuditLog, Property, User } = require("../models");
+const {
+  AdminAuditLog,
+  AnalyticsDailyMetric,
+  Inquiry,
+  Plan,
+  Property,
+  Subscription,
+  User,
+} = require("../models");
 const { authenticate, requireRole } = require("../middleware/auth");
 
 const router = Router();
 router.use(authenticate, requireRole("admin"));
+
+const objectIdSchema = z.string().regex(/^[0-9a-fA-F]{24}$/);
+const planSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+  priceMinor: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  currency: z.string().trim().regex(/^[A-Za-z]{3}$/).transform((value) => value.toUpperCase()).default("INR"),
+  durationDays: z.number().int().min(1).max(3650),
+  maxActiveListings: z.number().int().min(1).max(10000),
+  active: z.boolean().default(true),
+});
+
+const periods = { "7d": 7, "30d": 30, "90d": 90 };
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+function planResponse(plan) {
+  return {
+    id: plan._id.toString(),
+    name: plan.name,
+    priceMinor: plan.priceMinor,
+    currency: plan.currency,
+    durationDays: plan.durationDays,
+    maxActiveListings: plan.maxActiveListings,
+    active: plan.active,
+    createdAt: plan.createdAt,
+    updatedAt: plan.updatedAt,
+  };
+}
+
+function periodBounds(period) {
+  const start = new Date();
+  start.setUTCHours(0, 0, 0, 0);
+  start.setUTCDate(start.getUTCDate() - periods[period] + 1);
+  return { start, startDay: start.toISOString().slice(0, 10) };
+}
+
+async function groupCount(Model, match, field, limit = 100) {
+  return Model.aggregate([
+    { $match: match },
+    { $group: { _id: `$${field}`, count: { $sum: 1 } } },
+    { $sort: { count: -1, _id: 1 } },
+    { $limit: limit },
+    { $project: { _id: 0, key: "$_id", count: 1 } },
+  ]);
+}
+
+async function dailyDocumentCounts(Model, match) {
+  return Model.aggregate([
+    { $match: match },
+    {
+      $group: {
+        _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt", timezone: "UTC" } },
+        count: { $sum: 1 },
+      },
+    },
+    { $sort: { _id: 1 } },
+    { $project: { _id: 0, date: "$_id", count: 1 } },
+  ]);
+}
+
+async function dailyMetricCounts(eventType, startDay) {
+  return AnalyticsDailyMetric.aggregate([
+    { $match: { eventType, dateKey: { $gte: startDay }, ...(eventType === "property_search" ? { dimensionId: "all" } : {}) } },
+    { $group: { _id: "$dateKey", count: { $sum: "$count" } } },
+    { $sort: { _id: 1 } },
+    { $project: { _id: 0, date: "$_id", count: 1 } },
+  ]);
+}
+
+async function metricTotal(eventType, startDay) {
+  const [result] = await AnalyticsDailyMetric.aggregate([
+    { $match: { eventType, dateKey: { $gte: startDay } } },
+    { $group: { _id: null, count: { $sum: "$count" } } },
+  ]);
+  return result ? result.count : 0;
+}
+
+router.get("/plans", async (req, res, next) => {
+  try {
+    const plans = await Plan.find().sort({ createdAt: -1 }).lean();
+    return res.json({ plans: plans.map(planResponse) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/plans", async (req, res, next) => {
+  const parsed = planSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid plan details", details: parsed.error.issues });
+  }
+
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let plan;
+    await session.withTransaction(async () => {
+      [plan] = await Plan.create([parsed.data], { session });
+      await AdminAuditLog.create([{
+        adminId: req.user.id,
+        action: "plan_created",
+        targetType: "plan",
+        targetId: plan._id,
+        details: { name: plan.name },
+      }], { session });
+    });
+    return res.status(201).json({ plan: planResponse(plan) });
+  } catch (error) {
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
+router.patch("/plans/:id", async (req, res, next) => {
+  if (!objectIdSchema.safeParse(req.params.id).success) {
+    return res.status(400).json({ error: "Invalid plan id" });
+  }
+
+  const parsed = planSchema.partial().safeParse(req.body);
+  if (!parsed.success || Object.keys(parsed.data || {}).length === 0) {
+    return res.status(400).json({ error: "Provide valid plan fields to update" });
+  }
+
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let plan;
+    await session.withTransaction(async () => {
+      plan = await Plan.findByIdAndUpdate(
+        req.params.id,
+        { $set: parsed.data },
+        { new: true, runValidators: true, session },
+      );
+      if (!plan) throw httpError(404, "Plan not found");
+
+      await AdminAuditLog.create([{
+        adminId: req.user.id,
+        action: "plan_updated",
+        targetType: "plan",
+        targetId: plan._id,
+        details: { updatedFields: Object.keys(parsed.data) },
+      }], { session });
+    });
+    return res.json({ plan: planResponse(plan) });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
+router.delete("/plans/:id", async (req, res, next) => {
+  if (!objectIdSchema.safeParse(req.params.id).success) {
+    return res.status(400).json({ error: "Invalid plan id" });
+  }
+
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let deletedPlan;
+    await session.withTransaction(async () => {
+      const plan = await Plan.findById(req.params.id).session(session);
+      if (!plan) throw httpError(404, "Plan not found");
+
+      const subscription = await Subscription.findOne({ planId: plan._id })
+        .select("_id")
+        .session(session)
+        .lean();
+      if (subscription) {
+        throw httpError(409, "Plan is referenced by subscriptions; deactivate it instead of deleting it");
+      }
+
+      deletedPlan = await Plan.findOneAndDelete({ _id: plan._id }, { session });
+      await AdminAuditLog.create([{
+        adminId: req.user.id,
+        action: "plan_deleted",
+        targetType: "plan",
+        targetId: plan._id,
+        details: { name: plan.name },
+      }], { session });
+    });
+    return res.json({ planId: deletedPlan._id.toString(), deleted: true });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
+router.get("/analytics", async (req, res, next) => {
+  const query = z.object({ period: z.enum(["7d", "30d", "90d"]).default("30d") })
+    .safeParse(req.query);
+  if (!query.success) {
+    return res.status(400).json({ error: "period must be 7d, 30d, or 90d" });
+  }
+
+  try {
+    const { period } = query.data;
+    const { start, startDay } = periodBounds(period);
+    const createdInPeriod = { createdAt: { $gte: start } };
+    const metricFilter = { dateKey: { $gte: startDay } };
+
+    const [
+      userTotal,
+      usersByStatus,
+      userSignupsByDay,
+      propertyTotal,
+      propertiesByStatus,
+      propertiesByListingType,
+      propertiesByType,
+      propertiesByCity,
+      newPropertiesByDay,
+      subscriptionTotal,
+      subscriptionsByStatus,
+      subscriptionsByPlan,
+      newSubscriptionsByDay,
+      inquiryTotal,
+      newInquiriesByDay,
+      searches,
+      searchesByDay,
+      propertyViews,
+      propertyViewsByDay,
+      topViewedRows,
+    ] = await Promise.all([
+      User.countDocuments(),
+      groupCount(User, {}, "status"),
+      dailyDocumentCounts(User, createdInPeriod),
+      Property.countDocuments(),
+      groupCount(Property, {}, "status"),
+      groupCount(Property, {}, "listingType"),
+      groupCount(Property, {}, "propertyType"),
+      groupCount(Property, {}, "city", 20),
+      dailyDocumentCounts(Property, createdInPeriod),
+      Subscription.countDocuments(),
+      groupCount(Subscription, {}, "status"),
+      Subscription.aggregate([
+        { $group: { _id: "$planId", count: { $sum: 1 } } },
+        { $lookup: { from: Plan.collection.name, localField: "_id", foreignField: "_id", as: "plan" } },
+        { $unwind: { path: "$plan", preserveNullAndEmptyArrays: true } },
+        { $project: { _id: 0, planId: { $toString: "$_id" }, planName: { $ifNull: ["$plan.name", "Deleted plan"] }, count: 1 } },
+        { $sort: { count: -1, planName: 1 } },
+      ]),
+      dailyDocumentCounts(Subscription, createdInPeriod),
+      Inquiry.countDocuments(),
+      dailyDocumentCounts(Inquiry, createdInPeriod),
+      metricTotal("property_search", startDay),
+      dailyMetricCounts("property_search", startDay),
+      metricTotal("property_view", startDay),
+      dailyMetricCounts("property_view", startDay),
+      AnalyticsDailyMetric.aggregate([
+        { $match: { eventType: "property_view", ...metricFilter, dimensionId: { $ne: "all" } } },
+        { $group: { _id: "$dimensionId", count: { $sum: "$count" } } },
+        { $sort: { count: -1 } },
+        { $limit: 10 },
+      ]),
+    ]);
+
+    const viewedIds = topViewedRows
+      .map((row) => row._id)
+      .filter((id) => mongoose.isObjectIdOrHexString(id));
+    const viewedProperties = await Property.find({ _id: { $in: viewedIds } })
+      .select("title city")
+      .lean();
+    const propertyById = new Map(viewedProperties.map((property) => [property._id.toString(), property]));
+    const topViewedProperties = topViewedRows.map((row) => {
+      const property = propertyById.get(row._id);
+      return {
+        propertyId: row._id,
+        title: property ? property.title : "Deleted property",
+        city: property ? property.city : null,
+        views: row.count,
+      };
+    });
+
+    return res.json({
+      period,
+      generatedAt: new Date().toISOString(),
+      users: { total: userTotal, byStatus: usersByStatus, signupsByDay: userSignupsByDay },
+      listings: {
+        total: propertyTotal,
+        byStatus: propertiesByStatus,
+        byListingType: propertiesByListingType,
+        byPropertyType: propertiesByType,
+        byCity: propertiesByCity,
+        newByDay: newPropertiesByDay,
+      },
+      subscriptions: {
+        total: subscriptionTotal,
+        byStatus: subscriptionsByStatus,
+        byPlan: subscriptionsByPlan,
+        newByDay: newSubscriptionsByDay,
+      },
+      enquiries: { total: inquiryTotal, newByDay: newInquiriesByDay },
+      activity: {
+        searches: { periodTotal: searches, byDay: searchesByDay },
+        propertyViews: { periodTotal: propertyViews, byDay: propertyViewsByDay, topProperties: topViewedProperties },
+      },
+      revenue: {
+        available: false,
+        reason: "Payment processing and verified payment records are not implemented.",
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
 
 router.get("/properties/pending", async (req, res, next) => {
   try {
@@ -32,7 +351,7 @@ router.get("/properties/pending", async (req, res, next) => {
 });
 
 router.post("/properties/:id/review", async (req, res, next) => {
-  const params = z.object({ id: z.string().regex(/^[0-9a-fA-F]{24}$/) }).safeParse(req.params);
+  const params = z.object({ id: objectIdSchema }).safeParse(req.params);
   const body = z.object({ decision: z.enum(["publish", "reject"]), note: z.string().trim().max(1000).default("") })
     .safeParse(req.body);
 
@@ -53,9 +372,7 @@ router.post("/properties/:id/review", async (req, res, next) => {
       );
 
       if (!reviewedProperty) {
-        const error = new Error("Pending property not found");
-        error.status = 404;
-        throw error;
+        throw httpError(404, "Pending property not found");
       }
 
       if (body.data.decision === "reject") {

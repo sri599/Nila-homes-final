@@ -30,6 +30,8 @@ See [MongoDB Atlas setup](docs/MONGODB-ATLAS.md) for Atlas, local development, a
 - `PATCH /api/properties/:id` — edit an owner's draft, rejected, or paused property and resubmit it.
 - `GET /api/subscriptions/plans` — list active plans.
 - `GET /api/subscriptions/mine` — list the owner's subscriptions.
+- `GET/POST/PATCH/DELETE /api/admin/plans` — manage plans; deletion is blocked when a subscription references the plan.
+- `GET /api/admin/analytics?period=30d` — view platform reports for users, listings, subscriptions, enquiries, and tracked activity.
 - `GET /api/admin/properties/pending` — admin review queue.
 - `POST /api/admin/properties/:id/review` — publish or reject a pending property.
 
