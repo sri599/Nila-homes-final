@@ -1,22 +1,53 @@
 const { Router } = require("express");
 const mongoose = require("mongoose");
+const multer = require("multer");
 const { z } = require("zod");
 const { Inquiry, Property, Subscription, Plan, User } = require("../models");
 const { authenticate, requireRole } = require("../middleware/auth");
 const { recordDailyMetric } = require("../services/analytics");
+const { deleteImages, uploadImages } = require("../services/cloudinary");
 
 const router = Router();
+
+const integerField = (schema) => z.preprocess(
+  (value) => typeof value === "string" && value.trim() !== "" ? Number(value) : value,
+  schema,
+);
 
 const propertySchema = z.object({
   title: z.string().trim().min(5).max(120),
   description: z.string().trim().min(20).max(5000),
   listingType: z.enum(["sale", "rent"]),
   propertyType: z.enum(["apartment", "house", "land", "commercial", "other"]),
-  priceMinor: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  areaSqft: z.number().int().positive(),
-  bedrooms: z.number().int().min(0).max(30).nullable().optional(),
+  priceMinor: integerField(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)),
+  areaSqft: integerField(z.number().int().positive()),
+  bedrooms: integerField(z.number().int().min(0).max(30).nullable()).optional(),
   city: z.string().trim().min(1).max(100),
 });
+
+const imageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 3 },
+  fileFilter(req, file, callback) {
+    if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.mimetype)) {
+      return callback(Object.assign(new Error("Only JPEG, PNG, WebP, or GIF images are allowed"), { status: 400 }));
+    }
+    return callback(null, true);
+  },
+});
+
+function acceptPropertyImages(req, res, next) {
+  imageUpload.array("images", 3)(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      const status = error.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+      return res.status(status).json({ error: error.code === "LIMIT_FILE_SIZE"
+        ? "Each property image must be 5 MB or smaller"
+        : "A property can have at most 3 images" });
+    }
+    return res.status(error.status || 400).json({ error: error.message });
+  });
+}
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -33,6 +64,7 @@ function serializeProperty(property, includeStatus = false) {
     areaSqft: property.areaSqft,
     bedrooms: property.bedrooms,
     city: property.city,
+    images: (property.images || []).map((image) => image.url),
     createdAt: property.createdAt,
   };
 
@@ -52,7 +84,7 @@ async function getActiveEntitlement(userId, session) {
   }).sort({ endsAt: -1 }).session(session);
 
   for (const subscription of subscriptions) {
-    const plan = await Plan.findOne({ _id: subscription.planId, active: true })
+    const plan = await Plan.findById(subscription.planId)
       .select("maxActiveListings")
       .session(session);
 
@@ -100,7 +132,7 @@ router.get("/", async (req, res, next) => {
     if (propertyType) filter.propertyType = propertyType;
 
     const properties = await Property.find(filter)
-      .select("title description listingType propertyType priceMinor areaSqft bedrooms city createdAt")
+      .select("title description listingType propertyType priceMinor areaSqft bedrooms city images createdAt")
       .sort({ createdAt: -1, _id: -1 })
       .skip(offset)
       .limit(limit)
@@ -185,7 +217,7 @@ router.post("/:id/inquiries", authenticate, requireRole("customer"), async (req,
   }
 });
 
-router.post("/", authenticate, requireRole("owner"), async (req, res, next) => {
+router.post("/", authenticate, requireRole("owner"), acceptPropertyImages, async (req, res, next) => {
   const parsed = propertySchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: "Invalid property details", details: parsed.error.issues });
@@ -193,7 +225,9 @@ router.post("/", authenticate, requireRole("owner"), async (req, res, next) => {
 
   let session;
   let createdProperty;
+  let uploadedImages = [];
   try {
+    uploadedImages = await uploadImages(req.files || []);
     session = await mongoose.startSession();
     await session.withTransaction(async () => {
       const entitlement = await getActiveEntitlement(req.user.id, session);
@@ -204,6 +238,7 @@ router.post("/", authenticate, requireRole("owner"), async (req, res, next) => {
       await reserveListingSlot(req.user.id, entitlement.maxActiveListings, session);
       [createdProperty] = await Property.create([{
         ...parsed.data,
+        images: uploadedImages,
         ownerId: req.user.id,
         status: "pending_review",
       }], { session });
@@ -214,10 +249,12 @@ router.post("/", authenticate, requireRole("owner"), async (req, res, next) => {
         id: createdProperty.id,
         title: createdProperty.title,
         status: createdProperty.status,
+        images: createdProperty.images.map((image) => image.url),
         createdAt: createdProperty.createdAt,
       },
     });
   } catch (error) {
+    await deleteImages(uploadedImages);
     if (error.status) {
       return res.status(error.status).json({ error: error.message });
     }
@@ -229,18 +266,20 @@ router.post("/", authenticate, requireRole("owner"), async (req, res, next) => {
   }
 });
 
-router.patch("/:id", authenticate, requireRole("owner"), async (req, res, next) => {
+router.patch("/:id", authenticate, requireRole("owner"), acceptPropertyImages, async (req, res, next) => {
   if (!mongoose.isObjectIdOrHexString(req.params.id)) {
     return res.status(400).json({ error: "Invalid property id" });
   }
   const parsed = propertySchema.partial().safeParse(req.body);
-  if (!parsed.success || Object.keys(parsed.data || {}).length === 0) {
+  if (!parsed.success || (Object.keys(parsed.data || {}).length === 0 && !(req.files || []).length)) {
     return res.status(400).json({ error: "Provide valid property fields to update" });
   }
 
   let session;
   let updatedProperty;
+  let uploadedImages = [];
   try {
+    uploadedImages = await uploadImages(req.files || []);
     session = await mongoose.startSession();
     await session.withTransaction(async () => {
       const property = await Property.findOne({
@@ -258,8 +297,14 @@ router.patch("/:id", authenticate, requireRole("owner"), async (req, res, next) 
         throw httpError(403, "An active owner subscription is required to resubmit a property");
       }
 
+      if (property.images.length + uploadedImages.length > 3) {
+        throw httpError(400, "A property can have at most 3 images");
+      }
       await reserveListingSlot(req.user.id, entitlement.maxActiveListings, session);
-      Object.assign(property, parsed.data, { status: "pending_review" });
+      Object.assign(property, parsed.data, {
+        images: [...property.images, ...uploadedImages],
+        status: "pending_review",
+      });
       updatedProperty = await property.save({ session });
     });
 
@@ -272,6 +317,7 @@ router.patch("/:id", authenticate, requireRole("owner"), async (req, res, next) 
       },
     });
   } catch (error) {
+    await deleteImages(uploadedImages);
     if (error.status) {
       return res.status(error.status).json({ error: error.message });
     }

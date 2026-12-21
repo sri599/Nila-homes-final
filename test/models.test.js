@@ -38,3 +38,25 @@ test("property model rejects unsafe monetary values and unsupported categories",
     return true;
   });
 });
+
+test("property model limits Cloudinary images to three", async () => {
+  const property = new Property({
+    ownerId: new mongoose.Types.ObjectId(),
+    title: "Two-bedroom apartment",
+    description: "Well-maintained apartment near public transport.",
+    listingType: "sale",
+    propertyType: "apartment",
+    priceMinor: 850000000,
+    areaSqft: 1100,
+    city: "Pune",
+    images: [1, 2, 3, 4].map((number) => ({
+      url: `https://res.cloudinary.com/demo/image/upload/${number}.jpg`,
+      publicId: `property-${number}`,
+    })),
+  });
+
+  await assert.rejects(property.validate(), (error) => {
+    assert.ok(error.errors.images);
+    return true;
+  });
+});

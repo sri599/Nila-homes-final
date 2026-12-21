@@ -24,6 +24,25 @@ const planSchema = z.object({
   maxActiveListings: z.number().int().min(1).max(10000),
   active: z.boolean().default(true),
 });
+const subscriptionStatusSchema = z.enum(["pending", "active", "expired", "cancelled"]);
+const dateValueSchema = z.union([
+  z.string().datetime().transform((value) => new Date(value)),
+  z.date(),
+  z.null(),
+]);
+const subscriptionCreateSchema = z.object({
+  userId: objectIdSchema,
+  planId: objectIdSchema,
+  status: subscriptionStatusSchema.default("active"),
+  startsAt: dateValueSchema.optional(),
+  endsAt: dateValueSchema.optional(),
+});
+const subscriptionUpdateSchema = z.object({
+  planId: objectIdSchema.optional(),
+  status: subscriptionStatusSchema.optional(),
+  startsAt: dateValueSchema.optional(),
+  endsAt: dateValueSchema.optional(),
+});
 
 const periods = { "7d": 7, "30d": 30, "90d": 90 };
 
@@ -42,6 +61,29 @@ function planResponse(plan) {
     active: plan.active,
     createdAt: plan.createdAt,
     updatedAt: plan.updatedAt,
+  };
+}
+
+function subscriptionResponse(subscription) {
+  return {
+    id: subscription._id.toString(),
+    user: subscription.userId ? {
+      id: subscription.userId._id.toString(),
+      email: subscription.userId.email,
+    } : null,
+    plan: subscription.planId ? {
+      id: subscription.planId._id.toString(),
+      name: subscription.planId.name,
+      priceMinor: subscription.planId.priceMinor,
+      currency: subscription.planId.currency,
+    } : null,
+    status: subscription.status,
+    startsAt: subscription.startsAt,
+    endsAt: subscription.endsAt,
+    paymentProvider: subscription.paymentProvider,
+    providerPaymentId: subscription.providerPaymentId,
+    createdAt: subscription.createdAt,
+    updatedAt: subscription.updatedAt,
   };
 }
 
@@ -200,6 +242,222 @@ router.delete("/plans/:id", async (req, res, next) => {
       }], { session });
     });
     return res.json({ planId: deletedPlan._id.toString(), deleted: true });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
+router.get("/subscriptions", async (req, res, next) => {
+  const query = z.object({
+    status: subscriptionStatusSchema.optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  }).safeParse(req.query);
+  if (!query.success) return res.status(400).json({ error: "Invalid subscription filters" });
+
+  try {
+    const { status, page, limit } = query.data;
+    const filter = status ? { status } : {};
+    const [subscriptions, total] = await Promise.all([
+      Subscription.find(filter)
+        .populate({ path: "userId", select: "email" })
+        .populate({ path: "planId", select: "name priceMinor currency" })
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Subscription.countDocuments(filter),
+    ]);
+    return res.json({
+      subscriptions: subscriptions.map(subscriptionResponse),
+      page,
+      limit,
+      total,
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/subscriptions/:id", async (req, res, next) => {
+  if (!objectIdSchema.safeParse(req.params.id).success) {
+    return res.status(400).json({ error: "Invalid subscription id" });
+  }
+  try {
+    const subscription = await Subscription.findById(req.params.id)
+      .populate({ path: "userId", select: "email" })
+      .populate({ path: "planId", select: "name priceMinor currency" })
+      .lean();
+    if (!subscription) return res.status(404).json({ error: "Subscription not found" });
+    return res.json({ subscription: subscriptionResponse(subscription) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/subscriptions", async (req, res, next) => {
+  const parsed = subscriptionCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid subscription details", details: parsed.error.issues });
+  }
+
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let subscription;
+    await session.withTransaction(async () => {
+      const { userId, planId, status } = parsed.data;
+      const [user, plan] = await Promise.all([
+        User.findOne({ _id: userId, role: "owner" }).session(session),
+        Plan.findById(planId).session(session),
+      ]);
+      if (!user) throw httpError(404, "Property owner not found");
+      if (!plan) throw httpError(404, "Plan not found");
+      if (status === "active" && !plan.active) {
+        throw httpError(409, "An inactive plan cannot be assigned as active");
+      }
+
+      const startsAt = parsed.data.startsAt === undefined
+        ? (status === "active" ? new Date() : null)
+        : parsed.data.startsAt;
+      const endsAt = parsed.data.endsAt === undefined
+        ? (status === "active" && startsAt
+          ? new Date(startsAt.getTime() + plan.durationDays * 86400000)
+          : null)
+        : parsed.data.endsAt;
+      if (status === "active" && (!startsAt || !endsAt || endsAt <= startsAt)) {
+        throw httpError(400, "Active subscriptions require an end date after the start date");
+      }
+
+      if (status === "active") {
+        await Subscription.updateMany(
+          { userId, status: "active" },
+          { $set: { status: "cancelled" } },
+          { session },
+        );
+      }
+      [subscription] = await Subscription.create([{
+        userId,
+        planId,
+        status,
+        startsAt,
+        endsAt,
+      }], { session });
+      await AdminAuditLog.create([{
+        adminId: req.user.id,
+        action: "subscription_granted",
+        targetType: "subscription",
+        targetId: subscription._id,
+        details: { userId, planId, status },
+      }], { session });
+    });
+
+    const created = await Subscription.findById(subscription._id)
+      .populate({ path: "userId", select: "email" })
+      .populate({ path: "planId", select: "name priceMinor currency" })
+      .lean();
+    return res.status(201).json({ subscription: subscriptionResponse(created) });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
+router.patch("/subscriptions/:id", async (req, res, next) => {
+  if (!objectIdSchema.safeParse(req.params.id).success) {
+    return res.status(400).json({ error: "Invalid subscription id" });
+  }
+  const parsed = subscriptionUpdateSchema.safeParse(req.body);
+  if (!parsed.success || Object.keys(parsed.data || {}).length === 0) {
+    return res.status(400).json({ error: "Provide valid subscription fields to update" });
+  }
+
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let subscription;
+    await session.withTransaction(async () => {
+      subscription = await Subscription.findById(req.params.id).session(session);
+      if (!subscription) throw httpError(404, "Subscription not found");
+
+      const values = parsed.data;
+      const planId = values.planId || subscription.planId;
+      const plan = await Plan.findById(planId).session(session);
+      if (!plan) throw httpError(404, "Plan not found");
+      const status = values.status || subscription.status;
+      const startsAt = values.startsAt === undefined ? subscription.startsAt : values.startsAt;
+      let endsAt = values.endsAt === undefined ? subscription.endsAt : values.endsAt;
+      let effectiveStartsAt = startsAt;
+      if (status === "active") {
+        if (!plan.active) throw httpError(409, "An inactive plan cannot be assigned as active");
+        effectiveStartsAt ||= new Date();
+        endsAt ||= new Date(effectiveStartsAt.getTime() + plan.durationDays * 86400000);
+        if (endsAt <= effectiveStartsAt) {
+          throw httpError(400, "Active subscriptions require an end date after the start date");
+        }
+        await Subscription.updateMany(
+          { userId: subscription.userId, status: "active", _id: { $ne: subscription._id } },
+          { $set: { status: "cancelled" } },
+          { session },
+        );
+      }
+
+      subscription.planId = planId;
+      subscription.status = status;
+      subscription.startsAt = effectiveStartsAt;
+      subscription.endsAt = endsAt;
+      await subscription.save({ session });
+      await AdminAuditLog.create([{
+        adminId: req.user.id,
+        action: "subscription_updated",
+        targetType: "subscription",
+        targetId: subscription._id,
+        details: { updatedFields: Object.keys(values) },
+      }], { session });
+    });
+
+    const updated = await Subscription.findById(subscription._id)
+      .populate({ path: "userId", select: "email" })
+      .populate({ path: "planId", select: "name priceMinor currency" })
+      .lean();
+    return res.json({ subscription: subscriptionResponse(updated) });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
+router.delete("/subscriptions/:id", async (req, res, next) => {
+  if (!objectIdSchema.safeParse(req.params.id).success) {
+    return res.status(400).json({ error: "Invalid subscription id" });
+  }
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let subscription;
+    await session.withTransaction(async () => {
+      subscription = await Subscription.findByIdAndUpdate(
+        req.params.id,
+        { $set: { status: "cancelled" } },
+        { new: true, session },
+      );
+      if (!subscription) throw httpError(404, "Subscription not found");
+      await AdminAuditLog.create([{
+        adminId: req.user.id,
+        action: "subscription_cancelled",
+        targetType: "subscription",
+        targetId: subscription._id,
+        details: {},
+      }], { session });
+    });
+    return res.json({ subscriptionId: subscription._id.toString(), status: subscription.status });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     return next(error);

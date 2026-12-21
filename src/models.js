@@ -34,6 +34,7 @@ const subscriptionSchema = new Schema({
   endsAt: { type: Date, default: null },
   paymentProvider: { type: String, default: null },
   providerPaymentId: { type: String, default: null },
+  providerOrderId: { type: String, default: null },
 }, { timestamps: true, versionKey: false });
 
 subscriptionSchema.index(
@@ -41,6 +42,13 @@ subscriptionSchema.index(
   {
     unique: true,
     partialFilterExpression: { providerPaymentId: { $type: "string" } },
+  },
+);
+subscriptionSchema.index(
+  { paymentProvider: 1, providerOrderId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { providerOrderId: { $type: "string" } },
   },
 );
 subscriptionSchema.index({ userId: 1, status: 1, endsAt: 1 });
@@ -61,6 +69,14 @@ const propertySchema = new Schema({
   areaSqft: { type: Number, required: true, min: 1, validate: Number.isInteger },
   bedrooms: { type: Number, min: 0, max: 30, default: null, validate: Number.isInteger },
   city: { type: String, required: true, minlength: 1, maxlength: 100, trim: true },
+  images: {
+    type: [{
+      url: { type: String, required: true },
+      publicId: { type: String, required: true },
+    }],
+    default: [],
+    validate: { validator: (images) => images.length <= 3, message: "A property can have at most 3 images" },
+  },
   status: {
     type: String,
     enum: ["draft", "pending_review", "published", "rejected", "paused", "expired"],

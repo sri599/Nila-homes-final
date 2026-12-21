@@ -27,13 +27,14 @@ If the API returns `409` during registration, explain that the email is already 
 
 1. Owner opens “My properties”; load `GET /api/properties/mine`.
 2. Owner selects “Post a property” and completes the listing form.
-3. Optionally load available plans with `GET /api/subscriptions/plans` and current subscription history with `GET /api/subscriptions/mine`.
-4. Submit the listing to `POST /api/properties`.
-5. On `201`, show “Submitted for review” and the `pending_review` status.
-6. On `403`, explain that an active subscription or additional listing capacity is required.
-7. Refresh “My properties” to display review status.
+3. Load available plans with `GET /api/subscriptions/plans` and current subscription history with `GET /api/subscriptions/mine`.
+4. Subscribe or upgrade using `POST /api/subscriptions/:planId/subscribe`. Complete Razorpay Checkout for paid plans and submit its response to `POST /api/subscriptions/verify-payment`; the API only activates the plan after verifying the captured payment with Razorpay.
+5. Submit the listing to `POST /api/properties`. Send up to three `images` multipart files; the API uploads them to Cloudinary and includes their URLs in the property response.
+6. On `201`, show “Submitted for review” and the `pending_review` status.
+7. On `403`, explain that an active subscription or additional listing capacity is required.
+8. Refresh “My properties” to display review status.
 
-Important: there is no subscription checkout or payment API yet. Do not display a working “Pay” flow or claim an in-app purchase has activated a plan. At this stage, an operator must provision a subscription after independently verifying payment.
+Paid plan checkout requires `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. Free plans activate immediately. Admins can directly assign or update subscriptions after independently verifying payment.
 
 ## 4. Owner edits a listing
 
@@ -58,9 +59,10 @@ Admin access should be isolated from normal navigation and gated by role checks 
 
 1. Use `GET /api/admin/plans` to show all plans, including inactive ones.
 2. Create and edit plans through the admin plan endpoints; deactivate a plan to stop offering it.
-3. Hard-delete is allowed only if no subscription references the plan. Show the API's `409` response and direct the admin to deactivate it instead.
-4. Load `GET /api/admin/analytics?period=30d` and present its users, listings, subscriptions, enquiries, activity, and revenue sections as dashboard tabs.
-5. Provide 7/30/90-day trend filters. Revenue is explicitly unavailable until a payment provider and verified payment recording are implemented.
+3. Manage owner subscriptions through `GET/POST/PATCH/DELETE /api/admin/subscriptions`; deletion cancels while preserving the record and audit history.
+4. Hard-delete a plan only if no subscription references it. Show the API's `409` response and direct the admin to deactivate it instead.
+5. Load `GET /api/admin/analytics?period=30d` and present its users, listings, subscriptions, enquiries, activity, and revenue sections as dashboard tabs.
+6. Provide 7/30/90-day trend filters. Revenue remains unavailable until verified payment reporting is implemented.
 
 ## Shared request and error handling
 

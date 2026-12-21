@@ -39,12 +39,23 @@ test("unknown routes return a JSON 404", async () => {
 });
 
 test("admin plan and analytics routes require authentication", async () => {
-  const [plansResponse, analyticsResponse] = await Promise.all([
+  const [plansResponse, analyticsResponse, subscriptionsResponse] = await Promise.all([
     fetch(`${baseUrl}/api/admin/plans`),
     fetch(`${baseUrl}/api/admin/analytics`),
+    fetch(`${baseUrl}/api/admin/subscriptions`),
   ]);
   assert.equal(plansResponse.status, 401);
   assert.equal(analyticsResponse.status, 401);
+  assert.equal(subscriptionsResponse.status, 401);
+});
+
+test("owner subscription mutation routes require authentication", async () => {
+  const [subscribeResponse, verifyResponse] = await Promise.all([
+    fetch(`${baseUrl}/api/subscriptions/507f1f77bcf86cd799439011/subscribe`, { method: "POST" }),
+    fetch(`${baseUrl}/api/subscriptions/verify-payment`, { method: "POST" }),
+  ]);
+  assert.equal(subscribeResponse.status, 401);
+  assert.equal(verifyResponse.status, 401);
 });
 
 test("registration rejects invalid input before database access", async () => {
